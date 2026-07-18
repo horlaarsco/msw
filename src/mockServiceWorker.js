@@ -11,6 +11,7 @@ const PACKAGE_VERSION = '<PACKAGE_VERSION>'
 const INTEGRITY_CHECKSUM = '<INTEGRITY_CHECKSUM>'
 const IS_MOCKED_RESPONSE = Symbol('isMockedResponse')
 const activeClientIds = new Set()
+const clientRequestPromises = new Map()
 
 addEventListener('install', function () {
   self.skipWaiting()
@@ -31,6 +32,9 @@ addEventListener('message', async function (event) {
     const allClients = await self.clients.matchAll({
       type: 'window',
     })
+
+    const pendingRequestPromises = clientRequestPromises.get(clientId) || []
+    await Promise.allSettled(pendingRequestPromises)
 
     activeClientIds.delete(clientId)
 
@@ -87,7 +91,7 @@ addEventListener('message', async function (event) {
 })
 
 addEventListener('fetch', function (event) {
-  const requestInterceptedAt = Date.now()
+  const requestInterceptedAt = performance.timeOrigin + performance.now()
 
   // Opening the DevTools triggers the "only-if-cached" request
   // that cannot be handled by the worker. Bypass such requests.
@@ -106,7 +110,26 @@ addEventListener('fetch', function (event) {
   }
 
   const requestId = crypto.randomUUID()
-  event.respondWith(handleRequest(event, requestId, requestInterceptedAt))
+  const requestPromise = handleRequest(event, requestId, requestInterceptedAt)
+
+  event.respondWith(requestPromise)
+
+  if (event.clientId) {
+    const clientPromises =
+      clientRequestPromises.get(event.clientId) || new Set()
+    clientPromises.add(requestPromise)
+    clientRequestPromises.set(event.clientId, clientPromises)
+
+    const deleteRequestPromise = () => {
+      clientPromises.delete(requestPromise)
+
+      if (clientPromises.size === 0) {
+        clientRequestPromises.delete(event.clientId)
+      }
+    }
+
+    requestPromise.then(deleteRequestPromise, deleteRequestPromise)
+  }
 })
 
 /**
