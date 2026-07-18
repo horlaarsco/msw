@@ -175,7 +175,7 @@ export class ServiceWorkerSource extends NetworkSource<ServiceWorkerHttpNetworkF
       return
     }
 
-    this.#stoppedAt = Date.now()
+    this.#stoppedAt = performance.timeOrigin + performance.now()
 
     this.#listenerController?.abort()
     this.#listenerController = undefined

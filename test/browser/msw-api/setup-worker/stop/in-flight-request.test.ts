@@ -11,28 +11,49 @@ test.beforeEach(() => {
   test.setTimeout(5000)
 })
 
+const REQUEST_COUNT = 20
+
 test('handles an in-flight request performed before the worker was stopped', async ({
   loadExample,
   page,
 }) => {
   await loadExample(new URL('./in-flight-request.mocks.ts', import.meta.url))
 
-  const dataPromise = page.evaluate(async () => {
-    const response = await fetch('/resource')
-    return response.text()
-  })
+  const dataPromise = page.evaluate(async (requestCount) => {
+    const allRequestsStarted = new Promise<void>((resolve) => {
+      let requestStartCount = 0
 
-  await page.evaluate(() => {
+      window.msw.worker.events.on('request:start', () => {
+        requestStartCount++
+
+        if (requestStartCount === requestCount) {
+          resolve()
+        }
+      })
+    })
+    const responsePromises = Array.from(
+      { length: requestCount },
+      (_, index) => {
+        return fetch(`/resource?id=${index}`).then((response) =>
+          response.text(),
+        )
+      },
+    )
+
+    await allRequestsStarted
     window.msw.worker.stop()
-  })
 
-  await expect(dataPromise).resolves.toBe('hello world')
+    return Promise.all(responsePromises)
+  }, REQUEST_COUNT)
+
+  await expect(dataPromise).resolves.toEqual(
+    Array.from({ length: REQUEST_COUNT }, () => 'hello world'),
+  )
 })
 
 test('bypasses requests made after the worker was stopped', async ({
   loadExample,
   page,
-  fetch,
 }) => {
   const { compilation } = await loadExample(
     new URL('./in-flight-request.mocks.ts', import.meta.url),
@@ -49,14 +70,23 @@ test('bypasses requests made after the worker was stopped', async ({
 
   const resourceUrl = new URL('./resource', compilation.previewUrl)
 
-  await page.evaluate(() => {
-    window.msw.worker.stop()
-  })
+  const dataPromise = page.evaluate(
+    async ({ requestCount, resourceUrl }) => {
+      window.msw.worker.stop()
 
-  const dataPromise = page.evaluate(async (url) => {
-    const response = await fetch(url)
-    return response.text()
-  }, resourceUrl.href)
+      return Promise.all(
+        Array.from({ length: requestCount }, (_, index) => {
+          const url = new URL(resourceUrl)
+          url.searchParams.set('id', index.toString())
 
-  await expect(dataPromise).resolves.toBe('original response')
+          return fetch(url).then((response) => response.text())
+        }),
+      )
+    },
+    { requestCount: REQUEST_COUNT, resourceUrl: resourceUrl.href },
+  )
+
+  await expect(dataPromise).resolves.toEqual(
+    Array.from({ length: REQUEST_COUNT }, () => 'original response'),
+  )
 })
